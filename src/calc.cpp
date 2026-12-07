@@ -1834,7 +1834,9 @@ static bool g_cli;   // running from the command line (no main window)
 static int msg(const WCHAR* text, UINT flags) { return MessageBoxW(g_cli ? NULL : g_hwnd, text, L"LiteCalc", flags); }
 static void installDir(WCHAR* o) { ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Programs\\LiteCalc", o, MAX_PATH); }
 static void installedExe(WCHAR* o) { installDir(o); wcscat_s(o, MAX_PATH, L"\\LiteCalc.exe"); }
-static void startMenuLink(WCHAR* o) { ExpandEnvironmentStringsW(L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\LiteCalc.lnk", o, MAX_PATH); }
+// Named "... Calculator" so that typing "calculator" in Start search finds it (not only Microsoft's app).
+static void startMenuLink(WCHAR* o) { ExpandEnvironmentStringsW(L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\LiteCalc Calculator.lnk", o, MAX_PATH); }
+static void oldStartMenuLink(WCHAR* o) { ExpandEnvironmentStringsW(L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\LiteCalc.lnk", o, MAX_PATH); }   // name used before 1.17
 static bool fileExists(const WCHAR* p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
 static bool isInstalledSelf() { WCHAR d[MAX_PATH]; installedExe(d); return !_wcsicmp(d, g_exe); }
 static bool isElevated() {
@@ -1872,7 +1874,7 @@ static bool makeShortcut(const WCHAR* lnk, const WCHAR* target) {
     IShellLinkW* sl = NULL;
     hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_IShellLinkW, (void**)&sl);
     if (SUCCEEDED(hr)) {
-        sl->SetPath(target); sl->SetDescription(L"LiteCalc - fast calculator"); sl->SetIconLocation(target, 0);
+        sl->SetPath(target); sl->SetDescription(L"LiteCalc - fast calculator (Standard, Scientific, Programmer, Converter, Date)"); sl->SetIconLocation(target, 0);
         IPersistFile* pf = NULL;
         hr = sl->QueryInterface(IID_IPersistFile, (void**)&pf);
         if (SUCCEEDED(hr)) { hr = pf->Save(lnk, TRUE); pf->Release(); }
@@ -2052,6 +2054,7 @@ static int doInstall(bool quiet, bool makeDefault) {
     }
     startMenuLink(lnk);
     makeShortcut(lnk, dst);
+    { WCHAR old[MAX_PATH]; oldStartMenuLink(old); DeleteFileW(old); }
     regStr(HKEY_CURRENT_USER, kAppPathKey, NULL, dst);
     regStr(HKEY_CURRENT_USER, kAppPathKey, L"Path", dir);
     swprintf_s(t, MAX_PATH * 3, L"\"%s\" --uninstall", dst);
@@ -2109,6 +2112,7 @@ static int doUninstall(bool quiet) {
     RegDeleteTreeW(HKEY_CURRENT_USER, kUninstKey); RegDeleteKeyW(HKEY_CURRENT_USER, kUninstKey);
     WCHAR lnk[MAX_PATH], dir[MAX_PATH], f[MAX_PATH];
     startMenuLink(lnk); DeleteFileW(lnk);
+    oldStartMenuLink(lnk); DeleteFileW(lnk);
     installDir(dir);
     if (isInstalledSelf()) {
         // can't delete a running exe: let a hidden cmd remove the folder once we have exited
@@ -2451,12 +2455,60 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msgId, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msgId, wp, lp);
 }
 
+// ---- default-calculator redirect pass-through ----
+// The IFEO redirect applies to EVERY file named calc.exe, so Windows starts us as
+//   "LiteCalc.exe" "<path>\calc.exe" args...
+// When <path>\calc.exe is not Windows' own calculator (e.g. a newer LiteCalc build being used to
+// update this install), run it for real. Windows does not apply IFEO to a process created under a
+// debugger, so create it that way and detach at once. Returns -1 when not applicable.
+static const WCHAR* cmdToken(const WCHAR* p, WCHAR* out, int cap) {   // copies one argv token, returns the rest
+    while (*p == L' ' || *p == L'\t') p++;
+    int n = 0; bool q = false;
+    for (; *p && (q || (*p != L' ' && *p != L'\t')); p++) {
+        if (*p == L'"') { q = !q; continue; }
+        if (n < cap - 1) out[n++] = *p;
+    }
+    out[n] = 0;
+    return p;
+}
+static int ifeoPassThrough() {
+    const WCHAR* cl = GetCommandLineW();
+    WCHAR tok[MAX_PATH * 2];
+    const WCHAR* rest = cmdToken(cl, tok, MAX_PATH * 2);       // our own exe
+    while (*rest == L' ' || *rest == L'\t') rest++;
+    const WCHAR* targetCmd = rest;                              // original command line of the redirected calc.exe
+    cmdToken(rest, tok, MAX_PATH * 2);
+    size_t n = wcslen(tok);
+    if (n < 8 || _wcsicmp(tok + n - 8, L"calc.exe") || (n > 8 && tok[n - 9] != L'\\' && tok[n - 9] != L'/')) return -1;
+    if (!wcschr(tok, L'\\') && !wcschr(tok, L'/')) return -1;   // bare "calc.exe": Windows' calculator
+    WCHAR full[MAX_PATH], sys[MAX_PATH], win[MAX_PATH];
+    if (!GetFullPathNameW(tok, MAX_PATH, full, NULL) || GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) return -1;
+    if (!_wcsicmp(full, g_exe)) return -1;
+    UINT ns = GetSystemDirectoryW(sys, MAX_PATH);
+    if (ns && !_wcsnicmp(full, sys, ns) && full[ns] == L'\\') return -1;             // System32
+    UINT nw = GetSystemWindowsDirectoryW(win, MAX_PATH);
+    if (nw) {
+        const WCHAR* sub[2] = { L"\\SysWOW64\\", L"\\Sysnative\\" };
+        for (const WCHAR* s : sub) if (!_wcsnicmp(full, win, nw) && !_wcsnicmp(full + nw, s, wcslen(s))) return -1;
+    }
+    WCHAR cmd[4096]; wcsncpy_s(cmd, 4096, targetCmd, _TRUNCATE);
+    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
+    if (!CreateProcessW(full, cmd, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &si, &pi)) return -1;
+    DebugSetProcessKillOnExit(FALSE);
+    DebugActiveProcessStop(pi.dwProcessId);
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, INFINITE);   // so callers (scripts, --install) see its exit code
+    DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
 #ifdef LC_TIMING
     g_tMain = sinceProcessStart();
 #endif
     g_inst = hi;
     initPaths();
+    { int rc = ifeoPassThrough(); if (rc != -1) return rc; }
     WCHAR cl[2048]; wcsncpy_s(cl, 2048, GetCommandLineW(), _TRUNCATE); _wcslwr_s(cl, 2048);
     bool quiet = wcsstr(cl, L"--quiet") != NULL;
     g_force = wcsstr(cl, L"--force") != NULL;

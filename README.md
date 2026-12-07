@@ -66,13 +66,16 @@ calc.exe --version            show the version
 * Open LiteCalc windows are closed gracefully and reopened on the new version at the same position.
 * Settings, history, the Start menu shortcut and the default-calculator setting are kept.
 * Installing the **same** version just refreshes the installation.
+* This works even when LiteCalc is the default calculator. That redirect catches every file named `calc.exe`, but LiteCalc passes any `calc.exe` outside the Windows folder through to the real file, so running a newer `calc.exe --install` still updates.
 * Installing an **older** version asks first. With `--quiet` it is refused (exit code 2) unless you add `--force`.
 
 **Default calculator:** Windows has no setting for a default calculator, so LiteCalc uses two mechanisms:
 * The per-user Calculator-key mapping.
 * With admin, an *Image File Execution Options* redirect for `calc.exe`. This makes `calc.exe`, Win+R `calc` and shortcuts to it open LiteCalc.
 
-The installed copy is named `LiteCalc.exe` precisely so that this redirect cannot loop. The Calculator *Store app tile* in the Start menu still opens the Microsoft app.
+The installed copy is named `LiteCalc.exe` precisely so that this redirect cannot loop.
+
+**Start menu search:** typing "calculator" in Start finds Microsoft's Calculator *Store app*. Windows opens that app through its app package, not through `calc.exe`, so the redirect above cannot catch it. LiteCalc's Start shortcut is therefore named **LiteCalc Calculator**, so the same search also lists LiteCalc. Windows ranks results by how often you open them, so after you pick LiteCalc a few times it moves to the top. To get rid of the Microsoft app entirely, uninstall it from Settings → Apps (you can reinstall it from the Microsoft Store any time).
 
 ## Requirements
 * **Windows 10 version 1607 (Anniversary Update, build 14393) or later**, including Windows 11. Any edition works: Home, Pro, Enterprise, Education, LTSB/LTSC 2016+, and Windows Server 2016+.

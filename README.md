@@ -1,7 +1,7 @@
-# LiteCalc — a calc.exe that opens instantly
+# LiteCalc — An instant calc.exe
 
 **Goal:** a calculator that opens much faster than the built-in Windows Calculator.
-The built-in one is a UWP/XAML app that needs app-package activation. LiteCalc is a single native Win32 exe (~140 KB) built with Visual C++ 2022.
+The built-in one is a UWP/XAML app that needs app-package activation. LiteCalc is a single native Win32 exe (~140 KB).
 On a test PC it is fully drawn about 52 ms after launch.
 
 <p align="center">
@@ -46,7 +46,7 @@ Why it is fast:
 
 The same options are also in the window's system menu (right-click the title bar), along with *About LiteCalc*:
 
-<p align="center"><img src="docs/screenshots/about.png" width="436" alt="About dialog"></p>
+<p align="center"><img src="docs/screenshots/about.png" width="438" alt="About dialog"></p>
 
 Data is portable: `calc.ini` and `calc-history.txt` live next to the exe. If that folder is read-only, they go to `%LOCALAPPDATA%\LiteCalc`.
 
@@ -59,7 +59,8 @@ calc.exe --set-default        make LiteCalc the system default calculator (asks 
 calc.exe --unset-default      restore Windows Calculator
 calc.exe --uninstall          remove everything that --install created
 calc.exe --version            show the version
-calc.exe --remove-ms-calculator   remove Microsoft Calculator (Store app) for this user, asks first
+calc.exe --remove-ms-calculator   remove Microsoft Calculator (Store app) for this user and move leftover
+                                  shortcuts to it (Start menu, desktop) to the Recycle Bin, asks first
 calc.exe --restore-ms-calculator  open its Microsoft Store page to reinstall it
 (add --quiet to skip prompts)
 ```
@@ -77,7 +78,7 @@ calc.exe --restore-ms-calculator  open its Microsoft Store page to reinstall it
 
 The installed copy is named `LiteCalc.exe` precisely so that this redirect cannot loop.
 
-**Start menu search:** typing "calculator" in Start finds Microsoft's Calculator *Store app*. Windows opens that app through its app package, not through `calc.exe`, so the redirect above cannot catch it. LiteCalc's Start shortcut is therefore named **LiteCalc Calculator**, so the same search also lists LiteCalc. Windows ranks results by how often you open them, so after you pick LiteCalc a few times it moves to the top. To get rid of the Microsoft app entirely, run `LiteCalc.exe --remove-ms-calculator` (or uninstall it from Settings → Apps). It is removed for your user only, with no admin needed; `--restore-ms-calculator` opens its Store page to get it back.
+**Start menu search:** typing "calculator" in Start finds Microsoft's Calculator *Store app*. Windows opens that app through its app package, not through `calc.exe`, so the redirect above cannot catch it. LiteCalc's Start shortcut is therefore named **LiteCalc Calculator**, so the same search also lists LiteCalc. Windows ranks results by how often you open them, so after you pick LiteCalc a few times it moves to the top. To get rid of the Microsoft app entirely, run `LiteCalc.exe --remove-ms-calculator` (or uninstall it from Settings → Apps). It is removed for your user only, with no admin needed. Any leftover shortcut to it (for example one dragged into the Start Menu folder) would keep a dead "Calculator" entry in Start, so those are moved to the Recycle Bin as well; `--restore-ms-calculator` opens its Store page to get it back.
 
 Windows ignores registry redirects (IFEO) for Store apps, so `CalculatorApp.exe` cannot be redirected the way `calc.exe` is.
 

@@ -1,5 +1,5 @@
 // LiteCalc - a tiny, portable, instant-start calculator for Windows.
-// Pure Win32 + GDI, static CRT, single source file. Build with build.bat (VC++ 2022).
+// Pure Win32 + GDI, static CRT, single source file. Build with build.bat.
 //
 // Modes: Standard, Scientific, Programmer, Converter, Date.
 // Keypads are painted directly on the main window (no child button windows) which keeps
@@ -16,7 +16,6 @@
 #include <shellapi.h>
 #include <imm.h>
 #include <commctrl.h>
-#include <restartmanager.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +32,6 @@
 #pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "rstrtmgr.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "uuid.lib")
@@ -2173,7 +2171,7 @@ static void showAbout() {
     tc.pszExpandedControlText = L"Hide details";
     tc.pszCollapsedControlText = L"Details";
     WCHAR foot[96], bd[16]; buildDate(bd, 16);
-    swprintf_s(foot, 96, L"Native Win32 \u2022 Visual C++ 2022 \u2022 built %s", bd);
+    swprintf_s(foot, 96, L"Native Win32 \u2022 built %s", bd);
     tc.pszFooter = foot;
     tc.pszFooterIcon = TD_INFORMATION_ICON;
     tc.cButtons = 1; tc.pButtons = btn;
@@ -2472,75 +2470,127 @@ static bool msCalcInstalled() {   // per-user package repository
     RegCloseKey(k);
     return found;
 }
-// Restart Windows Explorer so the Start menu drops the removed app. Uses Restart Manager (graceful close,
-// Explorer restarts itself and can reopen folder windows); falls back to terminate + start.
-static bool restartExplorer() {
-    DWORD pid = 0; HWND shell = GetShellWindow();
-    if (shell) GetWindowThreadProcessId(shell, &pid);
-    if (!pid) return false;
-    bool ok = false;
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
-    if (!p) return false;
-    RM_UNIQUE_PROCESS up = { pid };
-    FILETIME ex, k, u;
-    DWORD sess; WCHAR key[CCH_RM_SESSION_KEY + 1] = {};
-    if (GetProcessTimes(p, &up.ProcessStartTime, &ex, &k, &u) && RmStartSession(&sess, 0, key) == ERROR_SUCCESS) {
-        if (RmRegisterResources(sess, 0, NULL, 1, &up, 0, NULL) == ERROR_SUCCESS &&
-            RmShutdown(sess, RmForceShutdown, NULL) == ERROR_SUCCESS)
-            ok = RmRestart(sess, 0, NULL) == ERROR_SUCCESS;
-        RmEndSession(sess);
+// Leftover shortcuts to the Store app (e.g. one dragged into the Start Menu folder) keep a dead
+// "Calculator" entry in Start after the app is removed. Find them in the user's Start Menu and on the desktop.
+struct LinkList { WCHAR p[16][MAX_PATH]; int n; };
+static bool linkMentionsMsCalc(const WCHAR* path) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    static BYTE buf[65536]; DWORD n = 0;
+    BOOL ok = ReadFile(f, buf, sizeof buf, &n, NULL); CloseHandle(f);
+    if (!ok) return false;
+    static const char a[] = "Microsoft.WindowsCalculator_";
+    const int al = (int)sizeof a - 1;
+    for (DWORD i = 0; i + al * 2 <= n; i++) {
+        bool ascii = true, wide = true;
+        for (int j = 0; j < al && (ascii || wide); j++) {
+            if (buf[i + j] != (BYTE)a[j]) ascii = false;
+            if (buf[i + j * 2] != (BYTE)a[j] || buf[i + j * 2 + 1] != 0) wide = false;
+        }
+        if (ascii || wide) return true;
     }
-    if (!ok && WaitForSingleObject(p, 0) == WAIT_TIMEOUT) TerminateProcess(p, 1);   // fallback
-    WaitForSingleObject(p, 5000);
-    CloseHandle(p);
-    // Windows normally brings the shell back by itself; start it only if it is still missing
-    for (int i = 0; i < 50 && !GetShellWindow(); i++) Sleep(100);
-    if (GetShellWindow()) return true;
-    WCHAR exe[MAX_PATH]; GetWindowsDirectoryW(exe, MAX_PATH); wcscat_s(exe, MAX_PATH, L"\\explorer.exe");
-    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
-    if (!CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return false;
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return true;
+    return false;
 }
-static void offerExplorerRestart(const WCHAR* lead) {
-    WCHAR t[700];
-    swprintf_s(t, 700, L"%s"
-        L"The Start menu may keep showing the old \u201CCalculator\u201D entry until Windows Explorer restarts "
-        L"(or you sign out).\n\nRestart Windows Explorer now?\n\n"
-        L"The taskbar will disappear for a moment and open File Explorer windows will close.", lead);
-    if (msg(t, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
-    if (!restartExplorer())
-        msg(L"Windows Explorer could not be restarted. Sign out and back in to refresh the Start menu.", MB_ICONWARNING);
+static void findMsCalcLinks(const WCHAR* dir, LinkList& out, int depth) {
+    WCHAR pat[MAX_PATH]; swprintf_s(pat, MAX_PATH, L"%s\\*", dir);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (out.n >= 16) break;
+        if (fd.cFileName[0] == L'.') continue;
+        WCHAR full[MAX_PATH];
+        if (swprintf_s(full, MAX_PATH, L"%s\\%s", dir, fd.cFileName) < 0) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth < 4 && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) findMsCalcLinks(full, out, depth + 1);
+        } else {
+            size_t l = wcslen(fd.cFileName);
+            if (l > 4 && !_wcsicmp(fd.cFileName + l - 4, L".lnk") && linkMentionsMsCalc(full)) wcscpy_s(out.p[out.n++], MAX_PATH, full);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+static void msCalcLinks(LinkList& out) {
+    out.n = 0;
+    WCHAR d[MAX_PATH];
+    ExpandEnvironmentStringsW(L"%APPDATA%\\Microsoft\\Windows\\Start Menu", d, MAX_PATH); findMsCalcLinks(d, out, 0);
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0, d))) findMsCalcLinks(d, out, 3);   // desktop: top level only
+}
+static int recycleLinks(const LinkList& l) {   // to the Recycle Bin, so they can be restored
+    int done = 0;
+    for (int i = 0; i < l.n; i++) {
+        WCHAR from[MAX_PATH + 1] = {}; wcscpy_s(from, MAX_PATH, l.p[i]);   // double-NUL terminated
+        SHFILEOPSTRUCTW op = {}; op.wFunc = FO_DELETE; op.pFrom = from;
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+        if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted && GetFileAttributesW(l.p[i]) == INVALID_FILE_ATTRIBUTES) done++;
+    }
+    return done;
+}
+static void appendLinkList(WCHAR* t, int cap, const LinkList& l) {
+    for (int i = 0; i < l.n && i < 6; i++) {
+        const WCHAR* name = wcsrchr(l.p[i], L'\\'); name = name ? name + 1 : l.p[i];
+        wcscat_s(t, cap, L"\n   \u2022 "); wcscat_s(t, cap, name);
+    }
+    if (l.n > 6) wcscat_s(t, cap, L"\n   \u2022 \u2026");
 }
 
 static int removeMsCalculator(bool quiet) {
-    if (!msCalcInstalled()) {
-        if (!quiet) offerExplorerRestart(L"Microsoft Calculator is not installed for this user, so there is nothing to remove.\n\n");
+    bool installed = msCalcInstalled();
+    LinkList links; msCalcLinks(links);
+    WCHAR t[1600];
+    if (!installed && !links.n) {
+        if (!quiet) msg(L"Microsoft Calculator is not installed for this user and no shortcuts to it are left, so there is nothing to remove.", MB_ICONINFORMATION);
         return 0;
     }
-    if (!quiet && msg(L"Remove Microsoft Calculator (the Store app) for this user?\n\n"
-                      L"Typing “calculator” in Start will then find only LiteCalc. calc.exe, Win+R “calc” and the "
-                      L"Calculator key are not affected.\n\n"
-                      L"You can reinstall it from the Microsoft Store at any time (or run LiteCalc with --restore-ms-calculator).",
-                      MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return 2;
-    WCHAR ps[MAX_PATH], cmd[512];
-    GetSystemDirectoryW(ps, MAX_PATH); wcscat_s(ps, MAX_PATH, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
-    swprintf_s(cmd, 512, L"\"%s\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
-               L"\"Get-AppxPackage Microsoft.WindowsCalculator | Remove-AppxPackage -ErrorAction Stop\"", ps);
-    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
-    DWORD code = 1;
-    HCURSOR old = SetCursor(LoadCursorW(NULL, IDC_WAIT));
-    if (CreateProcessW(ps, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 120000);
-        GetExitCodeProcess(pi.hProcess, &code);
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    if (!quiet) {
+        if (installed)
+            wcscpy_s(t, 1600, L"Remove Microsoft Calculator (the Store app) for this user?\n\n"
+                              L"Typing \u201Ccalculator\u201D in Start will then find only LiteCalc. calc.exe, Win+R \u201Ccalc\u201D and the "
+                              L"Calculator key are not affected.");
+        else
+            wcscpy_s(t, 1600, L"Microsoft Calculator is already removed, but leftover shortcuts to it still show a "
+                              L"\u201CCalculator\u201D entry in Start that does nothing when clicked.");
+        if (links.n) {
+            wcscat_s(t, 1600, installed ? L"\n\nThese shortcuts to it will also be moved to the Recycle Bin:" : L"\n\nMove these shortcuts to the Recycle Bin?");
+            appendLinkList(t, 1600, links);
+        }
+        wcscat_s(t, 1600, L"\n\nYou can reinstall Microsoft Calculator from the Microsoft Store at any time (or run LiteCalc with --restore-ms-calculator).");
+        if (msg(t, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return 2;
     }
+    HCURSOR old = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    if (installed) {
+        WCHAR ps[MAX_PATH], cmd[512];
+        GetSystemDirectoryW(ps, MAX_PATH); wcscat_s(ps, MAX_PATH, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
+        swprintf_s(cmd, 512, L"\"%s\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
+                   L"\"Get-AppxPackage Microsoft.WindowsCalculator | Remove-AppxPackage -ErrorAction Stop\"", ps);
+        STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
+        if (CreateProcessW(ps, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 120000);
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+        if (msCalcInstalled()) {
+            SetCursor(old);
+            if (!quiet) msg(L"Microsoft Calculator could not be removed.\n\nYou can remove it yourself in Settings \u2192 Apps \u2192 Installed apps \u2192 Calculator \u2192 Uninstall.", MB_ICONERROR);
+            return 1;
+        }
+    }
+    int moved = recycleLinks(links);
     SetCursor(old);
-    if (msCalcInstalled()) {
-        if (!quiet) msg(L"Microsoft Calculator could not be removed.\n\nYou can remove it yourself in Settings → Apps → Installed apps → Calculator → Uninstall.", MB_ICONERROR);
+    if (moved < links.n) {
+        if (!quiet) {
+            swprintf_s(t, 1600, L"%s%d of %d shortcuts could not be moved to the Recycle Bin. Delete them yourself:",
+                       installed ? L"Microsoft Calculator was removed, but " : L"", links.n - moved, links.n);
+            for (int i = 0; i < links.n; i++)
+                if (GetFileAttributesW(links.p[i]) != INVALID_FILE_ATTRIBUTES) { wcscat_s(t, 1600, L"\n   "); wcscat_s(t, 1600, links.p[i]); }
+            msg(t, MB_ICONWARNING);
+        }
         return 1;
     }
-    if (!quiet) offerExplorerRestart(L"Microsoft Calculator was removed for this user. Typing “calculator” in Start now finds LiteCalc Calculator.\n\n");
+    if (!quiet) {
+        swprintf_s(t, 1600, L"%s%s\n\nTyping \u201Ccalculator\u201D in Start now finds LiteCalc Calculator.",
+                   installed ? L"Microsoft Calculator was removed for this user." : L"",
+                   moved ? (installed ? L" Its shortcuts were moved to the Recycle Bin." : L"The leftover shortcuts were moved to the Recycle Bin.") : L"");
+        msg(t, MB_ICONINFORMATION);
+    }
     return 0;
 }
 static int restoreMsCalculator(bool quiet) {

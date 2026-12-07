@@ -24,3 +24,6 @@ dist/
 
 # personal notes
 notes.txt
+
+# unit tests (kept locally only)
+tests/

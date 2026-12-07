@@ -2455,6 +2455,60 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msgId, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msgId, wp, lp);
 }
 
+// ---- Microsoft Calculator (Store app) removal ----
+// Start-menu search for "calculator" opens the Store app through package activation, which no
+// redirect can catch. Removing the app (for this user only) is the clean fix; it can be reinstalled
+// from the Microsoft Store at any time.
+#define MS_CALC_STORE L"ms-windows-store://pdp/?ProductId=9WZDNCRFHVN5"
+static bool msCalcInstalled() {   // per-user package repository
+    HKEY k; bool found = false;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages",
+                      0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    WCHAR name[256];
+    for (DWORD i = 0, n = 256; !found && RegEnumKeyExW(k, i, name, &n, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; i++, n = 256)
+        if (!_wcsnicmp(name, L"Microsoft.WindowsCalculator_", 28)) found = true;
+    RegCloseKey(k);
+    return found;
+}
+static int removeMsCalculator(bool quiet) {
+    if (!msCalcInstalled()) {
+        if (!quiet) msg(L"Microsoft Calculator is not installed for this user, so there is nothing to remove.", MB_ICONINFORMATION);
+        return 0;
+    }
+    if (!quiet && msg(L"Remove Microsoft Calculator (the Store app) for this user?\n\n"
+                      L"Typing “calculator” in Start will then find only LiteCalc. calc.exe, Win+R “calc” and the "
+                      L"Calculator key are not affected.\n\n"
+                      L"You can reinstall it from the Microsoft Store at any time (or run LiteCalc with --restore-ms-calculator).",
+                      MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return 2;
+    WCHAR ps[MAX_PATH], cmd[512];
+    GetSystemDirectoryW(ps, MAX_PATH); wcscat_s(ps, MAX_PATH, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
+    swprintf_s(cmd, 512, L"\"%s\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
+               L"\"Get-AppxPackage Microsoft.WindowsCalculator | Remove-AppxPackage -ErrorAction Stop\"", ps);
+    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    HCURSOR old = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    if (CreateProcessW(ps, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 120000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+    SetCursor(old);
+    if (msCalcInstalled()) {
+        if (!quiet) msg(L"Microsoft Calculator could not be removed.\n\nYou can remove it yourself in Settings → Apps → Installed apps → Calculator → Uninstall.", MB_ICONERROR);
+        return 1;
+    }
+    if (!quiet) msg(L"Microsoft Calculator was removed for this user.\n\nTyping “calculator” in Start now finds LiteCalc Calculator.", MB_ICONINFORMATION);
+    return 0;
+}
+static int restoreMsCalculator(bool quiet) {
+    if (msCalcInstalled()) {
+        if (!quiet) msg(L"Microsoft Calculator is already installed.", MB_ICONINFORMATION);
+        return 0;
+    }
+    ShellExecuteW(NULL, L"open", MS_CALC_STORE, NULL, NULL, SW_SHOWNORMAL);   // Store page: click Get / Install
+    return 0;
+}
+
 // ---- default-calculator redirect pass-through ----
 // The IFEO redirect applies to EVERY file named calc.exe, so Windows starts us as
 //   "LiteCalc.exe" "<path>\calc.exe" args...
@@ -2517,19 +2571,20 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     if (wcsstr(cl, L"--install")) return doInstall(quiet, wcsstr(cl, L"--default") != NULL);
     if (wcsstr(cl, L"--unset-default")) return unsetDefaultFlow(quiet);
     if (wcsstr(cl, L"--set-default")) return setDefaultFlow(quiet);
+    if (wcsstr(cl, L"--remove-ms-calculator")) return removeMsCalculator(quiet);
+    if (wcsstr(cl, L"--restore-ms-calculator")) return restoreMsCalculator(quiet);
     if (wcsstr(cl, L"--version")) { showAbout(); return 0; }
     if (wcsstr(cl, L"--help") || wcsstr(cl, L" /?")) {
-        msg(L"LiteCalc " VER_WSTRING L" - fast portable calculator\n\n"
-            L"calc.exe                    start the calculator\n"
-            L"calc.exe --install         install for the current user (Start menu, Win+R litecalc, Calculator key).\n"
-            L"                                   If LiteCalc is already installed, updates it in place\n"
-            L"                                   (open windows are restarted; settings and history are kept)\n"
-            L"calc.exe --install --default   install and make it the default calculator (admin)\n"
-            L"calc.exe --set-default     make LiteCalc the default calculator (admin)\n"
-            L"calc.exe --unset-default   restore Windows Calculator as the default (admin)\n"
-            L"calc.exe --uninstall       remove the installed copy\n"
-            L"calc.exe --version         show the version\n"
-            L"add --quiet to skip all prompts; --force allows replacing a newer installed version", MB_ICONINFORMATION);
+        msg(L"LiteCalc " VER_WSTRING L" \u2013 fast portable calculator\n"
+            L"Usage: calc.exe [option]   (no option starts the calculator)\n\n"
+            L"--install\n\u2003Install for this user, or update the installed copy in place\n"
+            L"--install --default\n\u2003Install and make LiteCalc the default calculator (admin)\n"
+            L"--set-default  /  --unset-default\n\u2003Make LiteCalc the default calculator, or give it back to Windows (admin)\n"
+            L"--uninstall\n\u2003Remove the installed copy\n"
+            L"--remove-ms-calculator\n\u2003Remove Microsoft Calculator (Store app) for this user\n"
+            L"--restore-ms-calculator\n\u2003Open its Microsoft Store page to reinstall it\n"
+            L"--version\n\u2003Show the About box\n\n"
+            L"--quiet skips all prompts.  --force allows installing over a newer version.", MB_ICONINFORMATION);
         return 0;
     }
     g_cli = false;

@@ -1,0 +1,20 @@
+# build outputs
+build/
+bin/
+obj/
+*.obj
+*.res
+*.pdb
+*.ilk
+*.ipdb
+*.iobj
+
+# Visual Studio
+.vs/
+*.user
+*.aps
+
+# per-user data written next to the exe
+calc.ini
+calc-history.txt
+*.ini

@@ -16,6 +16,7 @@
 #include <shellapi.h>
 #include <imm.h>
 #include <commctrl.h>
+#include <restartmanager.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,7 @@
 #pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "rstrtmgr.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "uuid.lib")
@@ -2470,9 +2472,50 @@ static bool msCalcInstalled() {   // per-user package repository
     RegCloseKey(k);
     return found;
 }
+// Restart Windows Explorer so the Start menu drops the removed app. Uses Restart Manager (graceful close,
+// Explorer restarts itself and can reopen folder windows); falls back to terminate + start.
+static bool restartExplorer() {
+    DWORD pid = 0; HWND shell = GetShellWindow();
+    if (shell) GetWindowThreadProcessId(shell, &pid);
+    if (!pid) return false;
+    bool ok = false;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+    if (!p) return false;
+    RM_UNIQUE_PROCESS up = { pid };
+    FILETIME ex, k, u;
+    DWORD sess; WCHAR key[CCH_RM_SESSION_KEY + 1] = {};
+    if (GetProcessTimes(p, &up.ProcessStartTime, &ex, &k, &u) && RmStartSession(&sess, 0, key) == ERROR_SUCCESS) {
+        if (RmRegisterResources(sess, 0, NULL, 1, &up, 0, NULL) == ERROR_SUCCESS &&
+            RmShutdown(sess, RmForceShutdown, NULL) == ERROR_SUCCESS)
+            ok = RmRestart(sess, 0, NULL) == ERROR_SUCCESS;
+        RmEndSession(sess);
+    }
+    if (!ok && WaitForSingleObject(p, 0) == WAIT_TIMEOUT) TerminateProcess(p, 1);   // fallback
+    WaitForSingleObject(p, 5000);
+    CloseHandle(p);
+    // Windows normally brings the shell back by itself; start it only if it is still missing
+    for (int i = 0; i < 50 && !GetShellWindow(); i++) Sleep(100);
+    if (GetShellWindow()) return true;
+    WCHAR exe[MAX_PATH]; GetWindowsDirectoryW(exe, MAX_PATH); wcscat_s(exe, MAX_PATH, L"\\explorer.exe");
+    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return false;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return true;
+}
+static void offerExplorerRestart(const WCHAR* lead) {
+    WCHAR t[700];
+    swprintf_s(t, 700, L"%s"
+        L"The Start menu may keep showing the old \u201CCalculator\u201D entry until Windows Explorer restarts "
+        L"(or you sign out).\n\nRestart Windows Explorer now?\n\n"
+        L"The taskbar will disappear for a moment and open File Explorer windows will close.", lead);
+    if (msg(t, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+    if (!restartExplorer())
+        msg(L"Windows Explorer could not be restarted. Sign out and back in to refresh the Start menu.", MB_ICONWARNING);
+}
+
 static int removeMsCalculator(bool quiet) {
     if (!msCalcInstalled()) {
-        if (!quiet) msg(L"Microsoft Calculator is not installed for this user, so there is nothing to remove.", MB_ICONINFORMATION);
+        if (!quiet) offerExplorerRestart(L"Microsoft Calculator is not installed for this user, so there is nothing to remove.\n\n");
         return 0;
     }
     if (!quiet && msg(L"Remove Microsoft Calculator (the Store app) for this user?\n\n"
@@ -2497,7 +2540,7 @@ static int removeMsCalculator(bool quiet) {
         if (!quiet) msg(L"Microsoft Calculator could not be removed.\n\nYou can remove it yourself in Settings → Apps → Installed apps → Calculator → Uninstall.", MB_ICONERROR);
         return 1;
     }
-    if (!quiet) msg(L"Microsoft Calculator was removed for this user.\n\nTyping “calculator” in Start now finds LiteCalc Calculator.", MB_ICONINFORMATION);
+    if (!quiet) offerExplorerRestart(L"Microsoft Calculator was removed for this user. Typing “calculator” in Start now finds LiteCalc Calculator.\n\n");
     return 0;
 }
 static int restoreMsCalculator(bool quiet) {

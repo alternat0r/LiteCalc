@@ -38,7 +38,7 @@ if "%BUMP%"=="1" powershell -NoProfile -ExecutionPolicy Bypass -File tools\bump_
 rc /nologo /fo build\calc.res src\calc.rc || exit /b 1
 cl /nologo /utf-8 /std:c++17 /O1 /Os /GS- /Gy /Gw /GL /GR- /EHs-c- /MT /W4 /wd4100 /DUNICODE /D_UNICODE %EXTRA% ^
    /Fobuild\ /Febuild\%OUT%.exe src\calc.cpp build\calc.res ^
-   /link /NODEFAULTLIB:libucrt.lib ucrt.lib /DELAYLOAD:shell32.dll /DELAYLOAD:ole32.dll /DELAYLOAD:version.dll /DELAYLOAD:comctl32.dll /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO /DEBUG:NONE /EMITPOGOPHASEINFO /Brepro || exit /b 1
+   /link /NODEFAULTLIB:libucrt.lib ucrt.lib /DELAYLOAD:shell32.dll /DELAYLOAD:ole32.dll /DELAYLOAD:version.dll /DELAYLOAD:comctl32.dll /DELAYLOAD:rstrtmgr.dll /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO /DEBUG:NONE /EMITPOGOPHASEINFO /Brepro || exit /b 1
 
 del build\calc.obj 2>nul
 for %%F in (build\%OUT%.exe) do echo Built %%~fF  (%%~zF bytes)

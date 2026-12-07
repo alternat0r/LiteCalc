@@ -1,10 +1,22 @@
 # LiteCalc — a calc.exe that opens instantly
 
 **Goal:** a calculator that opens much faster than the built-in Windows Calculator.
-The built-in one is a UWP/XAML app that needs app-package activation. LiteCalc is a single native Win32 exe (~115 KB) built with Visual C++ 2022.
-On a test PC it was ready in about 70–100 ms, and that figure includes the launcher's own overhead.
+The built-in one is a UWP/XAML app that needs app-package activation. LiteCalc is a single native Win32 exe (~140 KB) built with Visual C++ 2022.
+On a test PC it is fully drawn about 52 ms after launch.
+
+<p align="center">
+  <img src="docs/screenshots/standard.png" width="240" alt="Standard mode">
+  <img src="docs/screenshots/scientific.png" width="240" alt="Scientific mode">
+  <img src="docs/screenshots/programmer.png" width="240" alt="Programmer mode">
+</p>
+<p align="center">
+  <img src="docs/screenshots/converter.png" width="240" alt="Unit converter">
+  <img src="docs/screenshots/date.png" width="240" alt="Date calculation">
+  <img src="docs/screenshots/history.png" width="240" alt="History">
+</p>
 
 Why it is fast:
+* No COM, XAML or .NET.
 * The keypad is painted with GDI instead of being ~40 child windows.
 * Converter and Date controls are only created when first opened.
 * Static VC runtime plus the Universal CRT that ships with Windows 10/11 (no redistributable).
@@ -16,7 +28,6 @@ Why it is fast:
 ### Measuring startup
 `build.bat timing` builds `build\calc_timing.exe`, which logs ms from process creation to `wWinMain` and to the end of the first paint.
 `powershell -File tools\measure_startup.ps1` launches it 25 times and prints the medians.
-* No COM, XAML or .NET.
 
 ## Features
 | | |
@@ -33,7 +44,9 @@ Why it is fast:
 | **No open animation** | By default the window appears instantly. Windows' fade/zoom (open, close, minimize, maximize) is turned off for LiteCalc only. Turn it back on with *Window animations* in the title-bar menu |
 | **Multiple windows** | New-window button or Ctrl+N. Every window shares the same history. Ctrl+W closes the current window |
 
-The same options are also in the window's system menu (right-click the title bar).
+The same options are also in the window's system menu (right-click the title bar), along with *About LiteCalc*:
+
+<p align="center"><img src="docs/screenshots/about.png" width="452" alt="About dialog"></p>
 
 Data is portable: `calc.ini` and `calc-history.txt` live next to the exe. If that folder is read-only, they go to `%LOCALAPPDATA%\LiteCalc`.
 
@@ -61,9 +74,36 @@ calc.exe --version            show the version
 
 The installed copy is named `LiteCalc.exe` precisely so that this redirect cannot loop. The Calculator *Store app tile* in the Start menu still opens the Microsoft app.
 
+## Requirements
+* **Windows 10 version 1607 (Anniversary Update, build 14393) or later**, including Windows 11. Any edition works: Home, Pro, Enterprise, Education, LTSB/LTSC 2016+, and Windows Server 2016+.
+  The per-monitor DPI functions LiteCalc uses (`GetDpiForWindow` and others) first appeared in 1607, so on Windows 7, 8.1 or older Windows 10 builds the exe will not start.
+* Nothing to install: the Universal C Runtime is part of Windows 10/11.
+* Some visual touches need newer builds but simply turn off on older ones:
+  * The dark title bar needs Windows 10 version 2004 or later.
+  * Sharp scaling across monitors with different DPI needs 1703 or later.
+* 64-bit Windows uses the x64 build (default). Use `build.bat x86` for 32-bit Windows 10 and `build.bat arm64` for ARM PCs.
+
 ## Build
 `build.bat` (x64; `x86` / `arm64` optional) → `build\calc.exe`, or open `calc.sln` (Release | x64).
-Tests: `tests\test_engine.cpp`.
+Tests: `build.bat test` builds and runs `tests\test_engine.cpp`.
+
+## Releasing
+`release.bat` publishes a GitHub release to https://github.com/alternat0r/LiteCalc. It needs the [GitHub CLI](https://cli.github.com/) logged in (`gh auth login`).
+
+Each release:
+1. Checks that the working tree is clean and in sync with GitHub.
+2. Builds, which bumps the minor version.
+3. Runs the engine tests. A failure stops the release.
+4. Packages `LiteCalc-<version>-x64.zip`, a standalone `LiteCalc-<version>-x64.exe` and `SHA256SUMS.txt`.
+5. Writes release notes from the commits since the previous release.
+6. Commits the version bump, tags `v<version>`, pushes, and creates the GitHub release.
+
+| Option | Effect |
+|---|---|
+| `release.bat draft` | Create the release as a draft (review it on GitHub, then publish) |
+| `release.bat prerelease` | Mark the release as a pre-release |
+| `release.bat nobump` | Release the current version without bumping it |
+| `release.bat dryrun` | Build, test and package into `dist\` only. Nothing is committed, tagged or pushed |
 
 ## Versioning
 The version (`MAJOR.MINOR.PATCH`) is kept in one place: `src/version.h`.

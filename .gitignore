@@ -18,3 +18,9 @@ obj/
 calc.ini
 calc-history.txt
 *.ini
+
+# release packages
+dist/
+
+# personal notes
+notes.txt

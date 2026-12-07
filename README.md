@@ -46,7 +46,7 @@ Why it is fast:
 
 The same options are also in the window's system menu (right-click the title bar), along with *About LiteCalc*:
 
-<p align="center"><img src="docs/screenshots/about.png" width="452" alt="About dialog"></p>
+<p align="center"><img src="docs/screenshots/about.png" width="436" alt="About dialog"></p>
 
 Data is portable: `calc.ini` and `calc-history.txt` live next to the exe. If that folder is read-only, they go to `%LOCALAPPDATA%\LiteCalc`.
 

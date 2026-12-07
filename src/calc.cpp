@@ -2164,7 +2164,7 @@ static void showAbout() {
     tc.hMainIcon = ico;
     tc.pszWindowTitle = L"About LiteCalc";
     tc.pszMainInstruction = L"LiteCalc " VER_WSTRING;
-    tc.pszContent = L"A tiny, portable calculator that opens instantly.\n"
+    tc.pszContent = L"An instant calc.exe\n"
                     L"Standard \u2022 Scientific \u2022 Programmer \u2022 Converter \u2022 Date\n\n"
                     L"<a href=\"" LITECALC_URL L"\">github.com/alternat0r/LiteCalc</a>";
     tc.pszExpandedInformation = details;
@@ -2668,7 +2668,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     if (wcsstr(cl, L"--restore-ms-calculator")) return restoreMsCalculator(quiet);
     if (wcsstr(cl, L"--version")) { showAbout(); return 0; }
     if (wcsstr(cl, L"--help") || wcsstr(cl, L" /?")) {
-        msg(L"LiteCalc " VER_WSTRING L" \u2013 fast portable calculator\n"
+        msg(L"LiteCalc " VER_WSTRING L" \u2013 An instant calc.exe\n"
             L"Usage: calc.exe [option]   (no option starts the calculator)\n\n"
             L"--install\n\u2003Install for this user, or update the installed copy in place\n"
             L"--install --default\n\u2003Install and make LiteCalc the default calculator (admin)\n"

@@ -1759,19 +1759,47 @@ static void histRestore(int i) {
 // ============================================================================
 // Paths & settings (portable: data next to the exe, or %LOCALAPPDATA%\LiteCalc if read-only)
 // ============================================================================
+// The admin-only copy that the default-calculator redirect runs (see setDefaultFlow).
+static void systemCopyDir(WCHAR* o) { ExpandEnvironmentStringsW(L"%ProgramFiles%\\LiteCalc", o, MAX_PATH); }
+static void systemCopyExe(WCHAR* o) { systemCopyDir(o); wcscat_s(o, MAX_PATH, L"\\LiteCalc.exe"); }
+
 static void initPaths() {
     GetModuleFileNameW(NULL, g_exe, MAX_PATH);
     wcscpy_s(g_exeDir, MAX_PATH, g_exe);
     WCHAR* s = wcsrchr(g_exeDir, L'\\'); if (s) *s = 0;
+    WCHAR sysDir[MAX_PATH]; systemCopyDir(sysDir);
+    bool sysCopy = !_wcsicmp(g_exeDir, sysDir);   // never write data into Program Files, even when elevated
     swprintf_s(g_ini, MAX_PATH, L"%s\\calc.ini", g_exeDir);
-    HANDLE h = CreateFileW(g_ini, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, 0, NULL);
+    HANDLE h = sysCopy ? INVALID_HANDLE_VALUE
+        : CreateFileW(g_ini, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, 0, NULL);
     if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); wcscpy_s(g_dataDir, MAX_PATH, g_exeDir); }
     else {
-        ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\LiteCalc", g_dataDir, MAX_PATH);
+        // read-only folder: share the installed copy's settings and history if LiteCalc is installed
+        WCHAR inst[MAX_PATH];
+        ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Programs\\LiteCalc\\LiteCalc.exe", inst, MAX_PATH);
+        if (GetFileAttributesW(inst) != INVALID_FILE_ATTRIBUTES) ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Programs\\LiteCalc", g_dataDir, MAX_PATH);
+        else ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\LiteCalc", g_dataDir, MAX_PATH);
         CreateDirectoryW(g_dataDir, NULL);
         swprintf_s(g_ini, MAX_PATH, L"%s\\calc.ini", g_dataDir);
     }
     swprintf_s(g_histPath, MAX_PATH, L"%s\\calc-history.txt", g_dataDir);
+}
+
+// Process hardening, applied first thing in wWinMain.
+//  * DLLs loaded later (delay-loaded version/comctl32/shell32/ole32, and anything Windows loads on
+//    our behalf) are searched in System32 only, never in the exe's folder: a planted DLL next to a
+//    portable calc.exe (e.g. in Downloads) cannot run inside LiteCalc. Static imports are covered by
+//    the /DEPENDENTLOADFLAG:0x800 linker option.
+//  * No DLLs from network shares or low-integrity locations; System32 preferred.
+//  * No legacy injection points (AppInit_DLLs, global window-hook DLLs, legacy IMEs, Winsock LSPs).
+static void hardenProcess() {
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    PROCESS_MITIGATION_IMAGE_LOAD_POLICY il = {};
+    il.NoRemoteImages = 1; il.NoLowMandatoryLabelImages = 1; il.PreferSystem32Images = 1;
+    SetProcessMitigationPolicy(ProcessImageLoadPolicy, &il, sizeof il);
+    PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY ep = {};
+    ep.DisableExtensionPoints = 1;
+    SetProcessMitigationPolicy(ProcessExtensionPointDisablePolicy, &ep, sizeof ep);
 }
 
 static RECT g_iniRc; static bool g_hasIniRc, g_iniMini;
@@ -1916,6 +1944,31 @@ static bool ifeoSet(bool on, const WCHAR* exePath) {
     return ok;
 }
 
+// The redirect is machine-wide and also fires for elevated programs that start calc.exe, so it must
+// point at a file only administrators can change: a copy in %ProgramFiles%\LiteCalc. (Pointing it at
+// the per-user install would let anything running as the user swap the exe and gain admin rights.)
+static bool replaceExe(const WCHAR* src, const WCHAR* dst);
+static bool ifeoPointsTo(const WCHAR* exe) {
+    WCHAR v[MAX_PATH * 2], want[MAX_PATH + 4]; DWORD sz = sizeof v;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kIfeoKey, L"Debugger", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, v, &sz) != ERROR_SUCCESS) return false;
+    swprintf_s(want, MAX_PATH + 4, L"\"%s\"", exe);
+    return !_wcsicmp(v, want);
+}
+static bool applyDefaultElevated(const WCHAR* src) {   // needs admin
+    WCHAR dir[MAX_PATH], exe[MAX_PATH]; systemCopyDir(dir); systemCopyExe(exe);
+    CreateDirectoryW(dir, NULL);                         // inherits Program Files' admin-only write access
+    if (_wcsicmp(src, exe) && !replaceExe(src, exe)) return false;
+    return ifeoSet(true, exe);
+}
+static void removeSystemCopyElevated() {               // needs admin
+    WCHAR dir[MAX_PATH], exe[MAX_PATH], old[MAX_PATH + 8]; systemCopyDir(dir); systemCopyExe(exe);
+    swprintf_s(old, MAX_PATH + 8, L"%s.old", exe);
+    const WCHAR* files[2] = { exe, old };
+    for (const WCHAR* f : files)
+        if (fileExists(f) && !DeleteFileW(f)) MoveFileExW(f, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);   // still running
+    RemoveDirectoryW(dir);
+}
+
 static int doInstall(bool quiet, bool makeDefault);
 static int setDefaultFlow(bool quiet) {
     WCHAR dst[MAX_PATH]; installedExe(dst);
@@ -1924,7 +1977,7 @@ static int setDefaultFlow(bool quiet) {
         return 1;
     }
     bool ok;
-    if (isElevated()) ok = ifeoSet(true, dst);
+    if (isElevated()) ok = applyDefaultElevated(g_exe);
     else ok = runElevated(dst, L"--set-default --quiet") == 0;
     if (!quiet) msg(ok ? L"LiteCalc is now the default calculator.\n\ncalc.exe, Win+R “calc”, shortcuts to calc.exe and the Calculator keyboard key all open LiteCalc."
                        : L"LiteCalc was not set as the default calculator (administrator permission is required).",
@@ -1933,7 +1986,7 @@ static int setDefaultFlow(bool quiet) {
 }
 static int unsetDefaultFlow(bool quiet) {
     bool ok;
-    if (isElevated()) ok = ifeoSet(false, NULL);
+    if (isElevated()) { ok = ifeoSet(false, NULL); removeSystemCopyElevated(); }
     else {
         WCHAR dst[MAX_PATH]; installedExe(dst);
         ok = runElevated(fileExists(dst) ? dst : g_exe, L"--unset-default --quiet") == 0;
@@ -2086,11 +2139,31 @@ static int doInstall(bool quiet, bool makeDefault) {
         }
         return 0;
     }
-    // update / reinstall: the default-calculator redirect points at the same path, so it keeps working
+    // update / reinstall. If LiteCalc is the default calculator, the admin-only copy that calc.exe runs
+    // must be brought up to date too, and an older redirect to the per-user exe moved to that copy.
+    WCHAR defNote[160] = L"";
     if (makeDefault && !isDefaultSet()) setDefaultFlow(quiet);
+    else if (isDefaultSet()) {
+        WCHAR sys[MAX_PATH], sv[32]; uint64_t svv = 0; systemCopyExe(sys);
+        bool stale = !ifeoPointsTo(sys) || !fileVersion(sys, &svv, sv, 32) || svv != packVer(VER_MAJOR, VER_MINOR, VER_PATCH);
+        if (stale) {
+            bool ok = false, asked = false;
+            if (isElevated()) ok = applyDefaultElevated(dst);
+            else if (!quiet) {
+                asked = true;
+                if (msg(L"LiteCalc is the default calculator. The copy that calc.exe opens is kept in Program Files, where only "
+                        L"administrators can change it, and needs to be updated too.\n\nUpdate it now? (needs administrator permission)",
+                        MB_ICONQUESTION | MB_YESNO) == IDYES)
+                    ok = runElevated(dst, L"--set-default --quiet") == 0;
+            }
+            if (ok) wcscpy_s(defNote, 160, L"\nThe copy that calc.exe opens (in Program Files) was updated too.");
+            else if (asked || !quiet) wcscpy_s(defNote, 160, L"\ncalc.exe still opens the previous version; run LiteCalc with --set-default as administrator to update it.");
+        }
+    }
     if (!quiet) {
-        WCHAR extra[128] = L"";
-        if (run.n) swprintf_s(extra, 128, L"\n\n%d open LiteCalc window%s restarted on the new version.", run.n, run.n == 1 ? L" was" : L"s were");
+        WCHAR extra[300] = L"";
+        if (run.n) swprintf_s(extra, 300, L"\n\n%d open LiteCalc window%s restarted on the new version.", run.n, run.n == 1 ? L" was" : L"s were");
+        wcscat_s(extra, 300, defNote);
         if (kind == UPDATE) swprintf_s(t, MAX_PATH * 3, L"LiteCalc was updated from %s to %s.\nSettings and history were kept.%s", is, VER_WSTRING, extra);
         else if (kind == DOWNGRADE) swprintf_s(t, MAX_PATH * 3, L"LiteCalc %s replaced the newer version %s.%s", VER_WSTRING, is, extra);
         else if (kind == SAME) swprintf_s(t, MAX_PATH * 3, L"LiteCalc %s is already installed. The installation was refreshed.%s", VER_WSTRING, extra);
@@ -2653,6 +2726,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
 #ifdef LC_TIMING
     g_tMain = sinceProcessStart();
 #endif
+    hardenProcess();
     g_inst = hi;
     initPaths();
     { int rc = ifeoPassThrough(); if (rc != -1) return rc; }

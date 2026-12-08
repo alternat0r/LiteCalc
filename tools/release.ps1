@@ -61,8 +61,11 @@ Copy-Item build\calc.exe (Join-Path $stage 'calc.exe'); Copy-Item README.md $sta
 $zip = Join-Path $dist "LiteCalc-$ver-x64.zip"
 Compress-Archive -Path "$stage\*" -DestinationPath $zip
 Remove-Item -Recurse -Force $stage
+$installer = Join-Path $dist 'install.ps1'
+Copy-Item install.ps1 $installer
+if ([IO.File]::ReadAllBytes($installer) | Where-Object { $_ -gt 127 }) { Fail 'install.ps1 must be plain ASCII (it runs through Invoke-Expression)' }
 $sums = Join-Path $dist 'SHA256SUMS.txt'
-$sumText = (Get-ChildItem $exe, $zip | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }) -join "`n"
+$sumText = (Get-ChildItem $exe, $zip, $installer | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }) -join "`n"
 [IO.File]::WriteAllText($sums, "$sumText`n")
 Get-ChildItem $dist | ForEach-Object { '{0,-32} {1,10:N0} bytes' -f $_.Name, $_.Length }
 
@@ -87,9 +90,15 @@ $($changes -join "`n")
 |---|---|
 | ``LiteCalc-$ver-x64.exe`` | The program itself. Portable: run it from anywhere |
 | ``LiteCalc-$ver-x64.zip`` | The same exe as ``calc.exe``, with the README |
+| ``install.ps1`` | The one-line installer script |
 
-To install for your user (Start menu, Win+R ``litecalc``, Calculator key), run ``LiteCalc-$ver-x64.exe --install``.
-If LiteCalc is already installed, this updates it in place and keeps your settings and history.
+### Install
+In PowerShell (no admin needed):
+``````powershell
+irm https://github.com/$Repo/releases/latest/download/install.ps1 | iex
+``````
+This downloads the exe, checks its SHA-256 and installs it for your user (Start menu, Win+R ``litecalc``, Calculator key).
+Run it again later to update; settings and history are kept. Or download the exe and run ``LiteCalc-$ver-x64.exe --install``.
 
 **Requires** Windows 10 version 1607 or later (any edition), or Windows 11. 64-bit.
 
@@ -114,10 +123,10 @@ if ($LASTEXITCODE) { GitOk add src/version.h; GitOk commit -q -m "Release $tag" 
 GitOk tag -a $tag -m "LiteCalc $ver"
 GitPush origin $branch
 GitPush origin $tag
-$ghArgs = @('release', 'create', $tag, $exe, $zip, $sums, '--repo', $Repo, '--title', "LiteCalc $ver", '--notes-file', $notesFile, '--verify-tag')
+$ghArgs = @('release', 'create', $tag, $exe, $zip, $installer, $sums, '--repo', $Repo, '--title', "LiteCalc $ver", '--notes-file', $notesFile, '--verify-tag')
 if ($draft) { $ghArgs += '--draft' }
 if ($pre) { $ghArgs += '--prerelease' }
 & gh @ghArgs
-if ($LASTEXITCODE) { Fail "the tag $tag was pushed but creating the GitHub release failed. Fix the problem, then run: gh release create $tag `"$exe`" `"$zip`" `"$sums`" --notes-file `"$notesFile`"" }
+if ($LASTEXITCODE) { Fail "the tag $tag was pushed but creating the GitHub release failed. Fix the problem, then run: gh release create $tag `"$exe`" `"$zip`" `"$installer`" `"$sums`" --notes-file `"$notesFile`"" }
 Write-Host "`nReleased LiteCalc $ver$(if ($draft) { ' (draft)' })$(if ($pre) { ' (pre-release)' })" -ForegroundColor Green
 Write-Host "https://github.com/$Repo/releases/tag/$tag"

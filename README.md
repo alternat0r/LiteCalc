@@ -1,7 +1,7 @@
 # LiteCalc — An instant calc.exe
 
 **Goal:** a calculator that opens much faster than the built-in Windows Calculator.
-The built-in one is a UWP/XAML app that needs app-package activation. LiteCalc is a single native Win32 exe (~140 KB).
+The built-in one is a UWP/XAML app that needs app-package activation. LiteCalc is a single native Win32 exe (~150 KB).
 On a test PC it is fully drawn about 52 ms after launch.
 
 <p align="center">
@@ -14,6 +14,19 @@ On a test PC it is fully drawn about 52 ms after launch.
   <img src="docs/screenshots/date.png" width="240" alt="Date calculation">
   <img src="docs/screenshots/history.png" width="240" alt="History">
 </p>
+
+## Install
+In PowerShell (no admin needed):
+```powershell
+irm https://github.com/alternat0r/LiteCalc/releases/latest/download/install.ps1 | iex
+```
+The script ([`install.ps1`](install.ps1)):
+1. Downloads the latest release from GitHub.
+2. Checks its SHA-256 against the release's `SHA256SUMS.txt`, and refuses to install on a mismatch.
+3. Installs LiteCalc for your user: Start menu, Win+R `litecalc`, the Calculator key.
+
+Run the same line again to update; settings and history are kept.
+Alternatively, download `LiteCalc-<version>-x64.exe` from [Releases](https://github.com/alternat0r/LiteCalc/releases). It runs as a portable app, or run it with `--install`.
 
 Why it is fast:
 * No COM, XAML or .NET.
@@ -75,12 +88,26 @@ calc.exe --restore-ms-calculator  open its Microsoft Store page to reinstall it
 **Default calculator:** Windows has no setting for a default calculator, so LiteCalc uses two mechanisms:
 * The per-user Calculator-key mapping.
 * With admin, an *Image File Execution Options* redirect for `calc.exe`. This makes `calc.exe`, Win+R `calc` and shortcuts to it open LiteCalc.
+  The redirect points at a copy in `C:\Program Files\LiteCalc`, which only administrators can change, not at the per-user install. The redirect is machine-wide and also fires when an elevated program starts `calc.exe`. If it pointed at a file your normal account can modify, malware running as you could swap it and gain admin rights. `--install` keeps that copy up to date (asking for admin if needed), and `--unset-default` removes it. That copy shares the installed copy's settings and history.
 
 The installed copy is named `LiteCalc.exe` precisely so that this redirect cannot loop.
 
 **Start menu search:** typing "calculator" in Start finds Microsoft's Calculator *Store app*. Windows opens that app through its app package, not through `calc.exe`, so the redirect above cannot catch it. LiteCalc's Start shortcut is therefore named **LiteCalc Calculator**, so the same search also lists LiteCalc. Windows ranks results by how often you open them, so after you pick LiteCalc a few times it moves to the top. To get rid of the Microsoft app entirely, run `LiteCalc.exe --remove-ms-calculator` (or uninstall it from Settings → Apps). It is removed for your user only, with no admin needed. Any leftover shortcut to it (for example one dragged into the Start Menu folder) would keep a dead "Calculator" entry in Start, so those are moved to the Recycle Bin as well; `--restore-ms-calculator` opens its Store page to get it back.
 
 Windows ignores registry redirects (IFEO) for Store apps, so `CalculatorApp.exe` cannot be redirected the way `calc.exe` is.
+
+## Security hardening
+| Protection | What it does |
+|---|---|
+| **No DLL planting** | Windows loads every DLL LiteCalc uses from System32 only, never from the exe's own folder. A fake `uxtheme.dll`, `dwmapi.dll` or `version.dll` placed next to a portable `calc.exe` (e.g. in Downloads) is ignored. Static imports are covered by the `/DEPENDENTLOADFLAG:0x800` linker option, later loads by `SetDefaultDllDirectories` |
+| **Image-load policy** | No DLLs from network shares or low-integrity locations; System32 copies are preferred |
+| **No legacy injection points** | AppInit_DLLs, global window-hook DLLs, legacy IMEs and Winsock LSPs are blocked from loading into LiteCalc |
+| **Control Flow Guard, CET shadow stack, stack cookies (`/GS`)** | Block common memory-corruption exploits |
+| **ASLR (high entropy), DEP** | Unpredictable memory layout; data cannot be executed |
+| **Admin-only default-calculator target** | See *Default calculator* above |
+
+Not included: code signing, which needs a paid certificate (`release.bat` is the place to add it), and anti-debug or anti-tamper checks. Anything running with admin rights can bypass those, so they are not worth it for a calculator.
+Measured cost of all of the above: about 6 KB of exe size and no measurable startup time.
 
 ## Requirements
 * **Windows 10 version 1607 (Anniversary Update, build 14393) or later**, including Windows 11. Any edition works: Home, Pro, Enterprise, Education, LTSB/LTSC 2016+, and Windows Server 2016+.
